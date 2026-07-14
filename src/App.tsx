@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Database,
   BarChart2,
@@ -25,9 +26,12 @@ import {
   UploadCloud,
   CheckCircle2,
   XCircle,
-  Loader2
+  Loader2,
+  PictureInPicture2,
+  Target,
+  RotateCcw
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 
 // Representa um card (work item) vindo do board do Azure DevOps
 interface Card {
@@ -135,11 +139,37 @@ const OUTROS_SUB_INDICES = [4, 5, 6, 7];
 const DEFAULT_OUTROS_SUB = 4; // PR
 const OUTROS_CARD_INDEX = CATEGORIES.length - 1;
 
+// Metas diárias (horas/dia) usadas na barra de progresso do tempo total
+interface Goal {
+  key: string;
+  label: string;
+  hours: number;
+}
+const GOALS: Goal[] = [
+  { key: 'aprendiz', label: 'Jovem Aprendiz', hours: 3 },
+  { key: 'estagiario', label: 'Estagiário', hours: 5 },
+  { key: 'dev', label: 'Desenvolvedor / Analista', hours: 7 },
+];
+const GOAL_KEY = 'sieg-effort:goal';
+const DEFAULT_GOAL = 'dev';
+
+// Carrega a meta salva (ou usa o padrão)
+const loadGoal = (): string => {
+  try {
+    const saved = localStorage.getItem(GOAL_KEY);
+    if (saved && GOALS.some((g) => g.key === saved)) return saved;
+  } catch {
+    // Ignora falhas de leitura
+  }
+  return DEFAULT_GOAL;
+};
+
 // Cria um vetor zerado de tempos (um por slot)
 const emptyTimes = (): number[] => AREA_SLOTS.map(() => 0);
 
-// Converte milissegundos em horas decimais (2 casas), formato aceito pelo Azure
-const msToHours = (ms: number): number => Math.round((ms / 3600000) * 100) / 100;
+// Converte milissegundos em horas decimais arredondadas ao múltiplo de 15 min (0,25 em 0,25).
+// Ex.: 15min→0,25 · 30min→0,5 · 45min→0,75 · 1h30→1,5 · 2h15→2,25
+const msToHours = (ms: number): number => Math.round((ms / 3600000) * 4) / 4;
 
 // Carrega do localStorage os tempos acumulados por card, validando o formato
 const loadTimesByCard = (): Record<number, number[]> => {
@@ -201,6 +231,9 @@ export default function App() {
   // Tema atual da interface (claro/escuro)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadTheme());
 
+  // Meta diária selecionada (chave)
+  const [goalKey, setGoalKey] = useState<string>(() => loadGoal());
+
   // Tempos acumulados (ms) de cada slot, agrupados por id do card
   const [timesByCard, setTimesByCard] = useState<Record<number, number[]>>(() => loadTimesByCard());
 
@@ -230,11 +263,19 @@ export default function App() {
   // Estado para controlar a exibição do diálogo de confirmação de pausa
   const [isConfirmingPause, setIsConfirmingPause] = useState<boolean>(false);
 
+  // Estado para controlar a exibição do diálogo de confirmação de reinício geral
+  const [isConfirmingReset, setIsConfirmingReset] = useState<boolean>(false);
+
   // Estados da exportação para o Azure
   const [isConfirmingExport, setIsConfirmingExport] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportSnapshot, setExportSnapshot] = useState<number[] | null>(null);
   const [exportResult, setExportResult] = useState<ExportState | null>(null);
+
+  // Picture-in-Picture (janela flutuante do cronômetro)
+  const pipWindowRef = useRef<Window | null>(null);
+  const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
+  const pipSupported = typeof window !== 'undefined' && 'documentPictureInPicture' in window;
 
   // Aplica a classe .dark no elemento raiz e persiste a preferência de tema
   useEffect(() => {
@@ -253,6 +294,59 @@ export default function App() {
 
   // Alterna entre claro e escuro
   const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+
+  // Persiste a meta escolhida
+  useEffect(() => {
+    try {
+      localStorage.setItem(GOAL_KEY, goalKey);
+    } catch {
+      // Ignora falhas de escrita
+    }
+  }, [goalKey]);
+
+  // Abre a janela flutuante (Picture-in-Picture) do cronômetro
+  const openPiP = async () => {
+    if (!pipSupported) return;
+    // Se já estiver aberta, apenas foca
+    if (pipWindowRef.current) {
+      pipWindowRef.current.focus();
+      return;
+    }
+    try {
+      const pipWindow: Window = await (window as any).documentPictureInPicture.requestWindow({
+        width: 300,
+        height: 172,
+      });
+      pipWindowRef.current = pipWindow;
+      pipWindow.document.body.style.margin = '0';
+      pipWindow.document.body.style.background = 'transparent';
+      pipWindow.document.body.style.overflow = 'hidden';
+
+      const container = pipWindow.document.createElement('div');
+      pipWindow.document.body.append(container);
+      setPipContainer(container);
+
+      // Quando a janela é fechada (pelo usuário ou pelo sistema), limpa o estado
+      pipWindow.addEventListener('pagehide', () => {
+        setPipContainer(null);
+        pipWindowRef.current = null;
+      });
+    } catch {
+      // Usuário cancelou ou o navegador não permitiu abrir a janela
+    }
+  };
+
+  // Fecha a janela flutuante
+  const closePiP = () => {
+    if (pipWindowRef.current) pipWindowRef.current.close();
+  };
+
+  // Garante que a janela flutuante seja fechada ao desmontar o componente
+  useEffect(() => {
+    return () => {
+      if (pipWindowRef.current) pipWindowRef.current.close();
+    };
+  }, []);
 
   // Persiste os tempos por card sempre que mudarem
   useEffect(() => {
@@ -461,6 +555,18 @@ export default function App() {
     setIsConfirmingPause(false);
   };
 
+  // Abre/cancela o diálogo de reinício geral
+  const handleResetClick = () => setIsConfirmingReset(true);
+  const cancelReset = () => setIsConfirmingReset(false);
+
+  // Zera o cronômetro geral: limpa todos os tempos de todos os cards e pausa
+  const confirmReset = () => {
+    setTimesByCard({});
+    setActiveSlotIndex(null);
+    setActiveStartTime(null);
+    setIsConfirmingReset(false);
+  };
+
   // Abre o diálogo de confirmação de exportação, tirando uma "foto" dos tempos atuais
   const handleExportClick = () => {
     if (selectedCardId === null) return;
@@ -529,6 +635,22 @@ export default function App() {
   }, [exportSnapshot]);
 
   const outrosSub = AREA_SLOTS[outrosSubIndex];
+
+  // Valores exibidos na janela flutuante (PiP), refletindo o estado dos cronômetros
+  const pipLabel = activeSlotIndex !== null ? AREA_SLOTS[activeSlotIndex].label : 'Pausado';
+  const pipBig =
+    activeSlotIndex !== null
+      ? formatTime(getIndividualTime(activeSlotIndex))
+      : formatTime(getTotalTime());
+  const pipSubtitle =
+    activeSlotIndex !== null ? `Total ${formatTime(getTotalTime())}` : 'Tempo total acumulado';
+
+  // Progresso da meta diária vs. tempo total acumulado
+  const goal = GOALS.find((g) => g.key === goalKey) ?? GOALS[0];
+  const goalMs = goal.hours * 3600000;
+  const totalMs = getTotalTime();
+  const goalPercent = goalMs > 0 ? (totalMs / goalMs) * 100 : 0;
+  const goalReached = totalMs >= goalMs;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col justify-center items-center p-4 sm:p-6 md:p-8 font-sans antialiased text-slate-800 dark:text-slate-200 transition-colors">
@@ -799,10 +921,65 @@ export default function App() {
                 <UploadCloud className="w-4 h-4 shrink-0" />
                 <span>Exportar para o Azure</span>
               </button>
+
+              <button
+                id="btn-pip"
+                onClick={pipContainer ? closePiP : openPiP}
+                disabled={!pipSupported}
+                title={pipSupported ? '' : 'Seu navegador não suporta Picture-in-Picture'}
+                className={`flex items-center gap-2.5 px-6 py-3.5 rounded-xl font-medium tracking-wide text-sm transition-all duration-200 border ${
+                  !pipSupported
+                    ? "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-600 cursor-not-allowed"
+                    : pipContainer
+                      ? "bg-blue-50 dark:bg-blue-500/10 border-blue-300 dark:border-blue-500/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer"
+                      : "bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-blue-400 dark:hover:border-blue-500 shadow-sm hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
+                }`}
+              >
+                <PictureInPicture2 className="w-4 h-4 shrink-0" />
+                <span>{pipContainer ? 'Fechar janela flutuante' : 'Janela flutuante (PiP)'}</span>
+              </button>
             </div>
             <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center select-none">
               A pausa e a exportação solicitam confirmação antes de executar.
             </p>
+          </div>
+
+          {/* Meta Diária — pílula compacta (seletor + barra + %); tempo exato no tooltip */}
+          <div
+            className="w-full max-w-md mx-auto flex items-center gap-3 bg-white/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700/60 rounded-full pl-3 pr-4 py-1.5 shadow-sm"
+            title={`Meta: ${formatTime(totalMs)} / ${formatTime(goalMs)}`}
+          >
+            {/* Seletor da meta */}
+            <div className="relative shrink-0 flex items-center">
+              <Target className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 pointer-events-none" />
+              <select
+                id="goal-selector"
+                value={goalKey}
+                onChange={(e) => setGoalKey(e.target.value)}
+                aria-label="Meta diária"
+                className="appearance-none bg-transparent border-0 pl-1.5 pr-4 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer focus:outline-none"
+              >
+                {GOALS.map((g) => (
+                  <option key={g.key} value={g.key}>
+                    {g.label} ({g.hours}h)
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3 h-3 text-slate-400 dark:text-slate-500 absolute right-0 top-1/2 -translate-y-1/2 pointer-events-none" />
+            </div>
+
+            {/* Barra de progresso: tempo total vs. meta */}
+            <div className="flex-1 min-w-0 h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${goalReached ? 'bg-emerald-500' : 'bg-blue-600 dark:bg-blue-500'}`}
+                style={{ width: `${Math.min(100, goalPercent)}%` }}
+              />
+            </div>
+
+            {/* Percentual / meta atingida */}
+            <span className={`text-xs font-bold shrink-0 tabular-nums ${goalReached ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-600 dark:text-blue-400'}`}>
+              {goalReached ? '✓' : `${Math.round(goalPercent)}%`}
+            </span>
           </div>
 
           {/* Painel Inferior do Cronômetro Totalizador */}
@@ -812,6 +989,17 @@ export default function App() {
           >
             {/* Decoração sutil de grade geométrica */}
             <div className="absolute inset-0 opacity-[0.03] pointer-events-none bg-[radial-gradient(#fff_1px,transparent_1px)] [background-size:16px_16px]"></div>
+
+            {/* Botão discreto para reiniciar o cronômetro geral (canto superior direito) */}
+            <button
+              id="btn-reset-total"
+              onClick={handleResetClick}
+              title="Reiniciar cronômetro geral"
+              aria-label="Reiniciar cronômetro geral"
+              className="absolute top-3 right-3 z-20 p-1.5 rounded-lg text-blue-300/30 hover:text-blue-100 hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
 
             <div className="relative z-10 flex flex-col items-center justify-center text-center">
               <span className="text-[10px] md:text-xs tracking-[0.25em] uppercase text-blue-300 font-bold mb-3 flex items-center gap-1.5">
@@ -843,27 +1031,18 @@ export default function App() {
       </div>
 
       {/* Diálogo de Confirmação Customizado para Pausa */}
-      <AnimatePresence>
-        {isConfirmingPause && (
+      {isConfirmingPause && (
           <div
+            key="pause-modal"
             id="pause-confirmation-modal"
             className="fixed inset-0 z-50 flex items-center justify-center p-4"
           >
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
+            <div
               onClick={cancelPause}
               className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
             />
 
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              transition={{ type: "spring", duration: 0.3 }}
-              className="relative bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-700 z-10 flex flex-col gap-5 text-center"
-            >
+            <div className="relative bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-700 z-10 flex flex-col gap-5 text-center">
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-50 dark:bg-amber-500/10 border border-amber-100 dark:border-amber-500/30 text-amber-500">
                 <AlertTriangle className="h-6 w-6" />
               </div>
@@ -895,33 +1074,67 @@ export default function App() {
                   Sim, Pausar
                 </button>
               </div>
-            </motion.div>
+            </div>
           </div>
         )}
-      </AnimatePresence>
+
+      {/* Diálogo de Confirmação de Reinício do Cronômetro Geral */}
+      {isConfirmingReset && (
+          <div
+            key="reset-modal"
+            id="reset-confirmation-modal"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          >
+            <div
+              onClick={cancelReset}
+              className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
+            />
+
+            <div className="relative bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-700 z-10 flex flex-col gap-5 text-center">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 dark:bg-rose-500/10 border border-rose-100 dark:border-rose-500/30 text-rose-500">
+                <RotateCcw className="h-6 w-6" />
+              </div>
+
+              <div>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">Reiniciar cronômetro geral</h3>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+                  Isso vai <strong className="text-slate-800 dark:text-slate-200">zerar o tempo total</strong> e todos os tempos registrados em todos os cards. Esta ação não pode ser desfeita.
+                </p>
+              </div>
+
+              <div className="flex gap-3 mt-1">
+                <button
+                  id="btn-cancel-reset"
+                  onClick={cancelReset}
+                  className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium text-sm transition-all cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  id="btn-confirm-reset"
+                  onClick={confirmReset}
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-rose-600 text-white hover:bg-rose-700 font-semibold text-sm shadow-md shadow-rose-100 dark:shadow-rose-900/30 transition-all cursor-pointer"
+                >
+                  Sim, reiniciar
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {/* Diálogo de Confirmação / Resultado da Exportação para o Azure */}
-      <AnimatePresence>
-        {isConfirmingExport && (
+      {isConfirmingExport && (
           <div
+            key="export-modal"
             id="export-confirmation-modal"
             className="fixed inset-0 z-50 flex items-center justify-center p-4"
           >
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
+            <div
               onClick={isExporting ? undefined : closeExport}
               className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
             />
 
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              transition={{ type: "spring", duration: 0.3 }}
-              className="relative bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-700 z-10 flex flex-col gap-5"
-            >
+            <div className="relative bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-700 z-10 flex flex-col gap-5">
               {/* Vista de confirmação (antes de exportar) */}
               {!exportResult && (
                 <>
@@ -938,7 +1151,7 @@ export default function App() {
                   </div>
 
                   <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-                    As horas abaixo serão gravadas no campo <strong className="text-slate-700 dark:text-slate-200">Completed Work</strong> de cada task correspondente do card (substituindo o valor atual).
+                    As horas abaixo (arredondadas para múltiplos de 15 min) serão gravadas no campo <strong className="text-slate-700 dark:text-slate-200">Completed Work</strong> de cada task correspondente do card (substituindo o valor atual).
                   </p>
 
                   {exportRows.length > 0 ? (
@@ -1080,10 +1293,97 @@ export default function App() {
                   </div>
                 </>
               )}
-            </motion.div>
+            </div>
           </div>
         )}
-      </AnimatePresence>
+
+      {/* Conteúdo da Janela Flutuante (Picture-in-Picture) */}
+      {pipContainer && createPortal(
+        <div
+          style={{
+            fontFamily: 'Inter, system-ui, sans-serif',
+            boxSizing: 'border-box',
+            height: '100vh',
+            width: '100vw',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '5px',
+            padding: '12px',
+            textAlign: 'center',
+            color: '#e2e8f0',
+            background: 'linear-gradient(160deg, rgba(15,23,42,0.34), rgba(2,6,23,0.44))',
+            backdropFilter: 'blur(10px)',
+            WebkitBackdropFilter: 'blur(10px)',
+            borderTop: '2px solid rgba(59,130,246,0.35)',
+          }}
+        >
+          {selectedCardObj && (
+            <div
+              style={{
+                fontSize: '10px',
+                color: '#64748b',
+                maxWidth: '100%',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                letterSpacing: '0.04em',
+              }}
+            >
+              #{selectedCardObj.id} · {selectedCardObj.title}
+            </div>
+          )}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontSize: '11px',
+              fontWeight: 700,
+              textTransform: 'uppercase',
+              letterSpacing: '0.12em',
+              color: activeSlotIndex !== null ? '#93c5fd' : '#94a3b8',
+            }}
+          >
+            {activeSlotIndex !== null && (
+              <span
+                style={{
+                  width: '7px',
+                  height: '7px',
+                  borderRadius: '50%',
+                  background: '#3b82f6',
+                  boxShadow: '0 0 8px 1px rgba(59,130,246,0.9)',
+                }}
+              />
+            )}
+            {pipLabel}
+          </div>
+          <div
+            style={{
+              fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+              fontSize: '38px',
+              fontWeight: 700,
+              lineHeight: 1,
+              letterSpacing: '0.04em',
+              color: '#ffffff',
+            }}
+          >
+            {pipBig}
+          </div>
+          <div
+            style={{
+              fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+              fontSize: '11px',
+              color: '#94a3b8',
+              letterSpacing: '0.05em',
+            }}
+          >
+            {pipSubtitle}
+          </div>
+        </div>,
+        pipContainer,
+      )}
 
       {/* Nota de rodapé da página */}
       <div className="mt-6 text-[11px] text-slate-400 dark:text-slate-500 select-none flex items-center gap-1.5 font-mono">
