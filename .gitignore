@@ -9,3 +9,6 @@ coverage/
 
 # Configuração local do Claude Code (específica da máquina)
 .claude/settings.local.json
+
+.vercel
+.env*
