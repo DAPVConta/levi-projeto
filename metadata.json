@@ -1,0 +1,6 @@
+{
+  "name": "Sieg Effort",
+  "description": "Aplicativo simples para controle de tempo de cinco atividades de desenvolvimento com cronômetro totalizador em tempo real e visual azul e branco.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
