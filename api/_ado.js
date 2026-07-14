@@ -10,7 +10,9 @@
 export const ORG = process.env.AZURE_DEVOPS_ORG || 'sieg';
 export const PROJECT = process.env.AZURE_DEVOPS_PROJECT || 'Sieg';
 export const TEAM = process.env.AZURE_DEVOPS_TEAM || 'Time_CHARLIE';
-export const PAT = process.env.AZURE_DEVOPS_PAT || '';
+// PAT do Azure DevOps. Aceita AZURE_DEVOPS_PAT (padrão do .env.example) ou
+// api_azure (nome usado nas env vars da Vercel).
+export const PAT = process.env.AZURE_DEVOPS_PAT || process.env.api_azure || '';
 
 export const STATES = (process.env.AZURE_DEVOPS_STATES || 'Fazendo,Commit realizado')
   .split(',').map((s) => s.trim()).filter(Boolean);
